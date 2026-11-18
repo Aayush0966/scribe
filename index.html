@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scribe — live meeting transcription, in your terminal</title>
+<meta name="description" content="scribe transcribes your meetings live, in the terminal. Free, offline, no account, no cloud.">
+<style>
+  :root {
+    --paper: #F4EFE6;
+    --ink: #0B0F0D;
+    --green: #1E4D3B;
+    --muted: #5A5A52;
+    --line: #D8D2C4;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 17px;
+    line-height: 1.6;
+  }
+  main { max-width: 640px; margin: 0 auto; padding: 64px 24px 80px; }
+  h1 { font-size: 40px; line-height: 1.1; margin: 0 0 8px; }
+  h1 span { color: var(--green); }
+  .tag { font-size: 20px; margin: 0 0 32px; }
+  h2 { font-size: 20px; margin: 48px 0 8px; }
+  p { margin: 0 0 16px; }
+  a { color: var(--green); }
+  a:hover { text-decoration: none; }
+  code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.9em;
+    background: #EAE4D6;
+    padding: 1px 5px;
+    border-radius: 3px;
+  }
+  pre {
+    background: var(--ink);
+    color: var(--paper);
+    padding: 16px 20px;
+    border-radius: 6px;
+    overflow-x: auto;
+    font-size: 15px;
+    line-height: 1.5;
+  }
+  pre code { background: none; padding: 0; }
+  pre .c { color: #8A9A90; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; }
+  td { padding: 7px 0; border-top: 1px solid var(--line); vertical-align: top; }
+  td:first-child { white-space: nowrap; padding-right: 16px; }
+  ul { margin: 0 0 16px; padding-left: 20px; }
+  li { margin-bottom: 4px; }
+  .note { color: var(--muted); font-size: 15px; }
+  hr { border: none; border-top: 1px solid var(--line); margin: 48px 0 24px; }
+  footer { color: var(--muted); font-size: 15px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>scribe<span>.</span></h1>
+  <p class="tag">Live meeting transcription, in your terminal. Words appear as they're said — no chunks, no waiting, no upload, no account, no subscription.</p>
+
+  <p><a href="https://github.com/Aayush0966/scribe">GitHub</a> · MIT licensed</p>
+
+  <h2>What it is</h2>
+  <p>A free, offline alternative to Otter, Tactiq, and Fathom — for the meetings where you don't want a bot joining the call and your audio going to someone else's cloud.</p>
+  <p>Your mic is <strong>You</strong>, the meeting audio is <strong>Boss</strong>. When the call ends you have the whole transcript as a plain-text file, organized by date. Nothing ever leaves your machine.</p>
+
+  <h2>How it works</h2>
+  <ul>
+    <li>Two audio streams from PipeWire — your mic and the monitor of whatever your call plays on.</li>
+    <li>Decoded live by NVIDIA Nemotron Speech Streaming 0.6B (int8, CPU) through sherpa-onnx.</li>
+    <li>Partial words show up about half a second after they're spoken. Lines finalize after a pause.</li>
+    <li>Every session auto-saves to <code>transcripts/YYYY-MM-DD/YYYY-MM-DD_HH-MM.txt</code>.</li>
+  </ul>
+
+  <h2>Install</h2>
+  <pre><code>git clone https://github.com/Aayush0966/scribe.git
+cd scribe
+./install.sh</code></pre>
+  <p>Then pick your audio devices once:</p>
+  <pre><code>scribe setup</code></pre>
+  <p>And start a meeting:</p>
+  <pre><code>scribe live</code></pre>
+
+  <h2>Commands</h2>
+  <table>
+    <tr><td><code>scribe live</code></td><td>Start recording if needed, then stream the transcript live</td></tr>
+    <tr><td><code>scribe attach</code></td><td>Stream the live transcript without starting anything</td></tr>
+    <tr><td><code>scribe copy</code></td><td>Copy the live transcript in full (or a saved one: <code>scribe copy 2026-11-18</code>)</td></tr>
+    <tr><td><code>scribe today</code></td><td>Print today's transcript(s)</td></tr>
+    <tr><td><code>scribe list</code></td><td>List saved transcripts grouped by date</td></tr>
+    <tr><td><code>scribe show</code></td><td>Print a saved transcript (default: latest)</td></tr>
+    <tr><td><code>scribe status</code></td><td>Show whether the server is recording</td></tr>
+    <tr><td><code>scribe start</code> / <code>scribe stop</code></td><td>Start / stop recording</td></tr>
+  </table>
+  <p class="note">Closing the terminal (Ctrl+C) only stops watching — recording keeps going on the server. <code>scribe stop</code> stops it for real. There's also a web view at <code>http://127.0.0.1:8899</code> with click-a-line-to-copy.</p>
+
+  <h2>Requirements</h2>
+  <ul>
+    <li>Linux with PipeWire (and <code>parec</code> / <code>pactl</code>). macOS and Windows are not supported in v1.</li>
+    <li>Python 3.11+</li>
+    <li>~650 MB disk for the speech model, downloaded once by the installer</li>
+    <li>A microphone and speakers/headphones. No GPU needed — the model runs on CPU.</li>
+  </ul>
+
+  <hr>
+  <footer>
+    <p>MIT — see <a href="https://github.com/Aayush0966/scribe/blob/main/LICENSE">LICENSE</a>. The speech model is NVIDIA's Nemotron Speech Streaming 0.6B under the NVIDIA Open Model License.</p>
+  </footer>
+</main>
+</body>
+</html>
