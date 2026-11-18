@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
 <title>scribe — live meeting transcription, in your terminal</title>
 <meta name="description" content="scribe transcribes your meetings live, in the terminal. Free, offline, no account, no cloud.">
 <style>
@@ -56,6 +57,17 @@
   .note { color: var(--muted); font-size: 15px; }
   hr { border: none; border-top: 1px solid var(--line); margin: 48px 0 24px; }
   footer { color: var(--muted); font-size: 15px; }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --paper: #0B0F0D;
+      --ink: #F4EFE6;
+      --green: #7BC8A4;
+      --muted: #A8A89E;
+      --line: #262E2A;
+    }
+    code { background: #1E2622; }
+    pre { background: #141A17; color: #F4EFE6; }
+  }
 </style>
 </head>
 <body>
