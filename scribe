@@ -1,0 +1,446 @@
+#!/usr/bin/env python3
+"""scribe — live meeting transcription, in the terminal.
+
+Usage:
+  scribe setup           pick your mic + meeting-audio sources (writes config.toml)
+  scribe live            start recording if needed, then stream the transcript live
+  scribe attach          stream the transcript live without starting anything
+  scribe today           print today's transcript(s)
+  scribe list            list saved transcripts grouped by date
+  scribe show [date|file]  print a saved transcript (default: latest)
+  scribe copy [date|file]  copy the live transcript in full (default) or a saved one
+  scribe status          show whether the server is recording
+  scribe start           start recording
+  scribe stop            stop recording
+
+The server runs on port 8899 by default; set SCRIBE_PORT to change it.
+Closing the terminal (Ctrl+C) only stops watching — recording keeps going
+on the server. `scribe stop` stops the recording for real.
+
+NOTE: install.sh rewrites the shebang on this file's first line to point at
+the project's virtualenv python. Do not edit it by hand.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent  # resolve() — the global symlink must find the real project dir
+TRANSCRIPTS = BASE / "transcripts"
+CONFIG_FILE = BASE / "config.toml"
+MODEL_DIR = BASE / "models" / "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
+
+PORT = int(os.environ.get("SCRIBE_PORT", "8899"))
+URL = f"http://127.0.0.1:{PORT}"
+WS_URL = f"ws://127.0.0.1:{PORT}/ws"
+
+GREEN = "\x1b[32m"
+AMBER = "\x1b[33m"
+DIM = "\x1b[90m"
+FAINT = "\x1b[2m"
+RESET = "\x1b[0m"
+
+FILE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})_\d{2}-\d{2}\.txt$")
+
+
+def use_color() -> bool:
+    return sys.stdout.isatty() and os.environ.get("NO_COLOR") is None
+
+
+COLOR = use_color()
+
+
+def fmt_ts(seconds: float) -> str:
+    return f"{int(seconds // 60)}:{int(seconds % 60):02d}"
+
+
+def who(speaker: str) -> str:
+    return "You" if speaker == "you" else "Boss"
+
+
+def color_line(t, speaker, text) -> str:
+    if not COLOR:
+        return f"[{fmt_ts(t)}] {who(speaker)}: {text}"
+    c = GREEN if speaker == "you" else AMBER
+    return f"{DIM}[{fmt_ts(t)}]{RESET} {c}{who(speaker)}:{RESET} {text}"
+
+
+def http(path: str, method: str = "GET", timeout: float = 5):
+    req = urllib.request.Request(URL + path, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            return json.loads(r.read() or b"{}")
+    except Exception:
+        return None
+
+
+def ensure_server() -> bool:
+    if http("/state", timeout=2) is not None:
+        return True
+    subprocess.run(["bash", str(BASE / "start-server.sh")],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for _ in range(20):
+        if http("/state", timeout=2) is not None:
+            return True
+        import time
+        time.sleep(0.5)
+    return False
+
+
+# --- setup -------------------------------------------------------------------
+
+def list_sources():
+    """PipeWire source names from `pactl list sources short`."""
+    try:
+        out = subprocess.run(["pactl", "list", "sources", "short"],
+                             capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        return None
+    if out.returncode != 0:
+        return None
+    names = []
+    for line in out.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1] and parts[1] not in names:
+            names.append(parts[1])
+    return names
+
+
+def pick(prompt: str, options: list[str]) -> str | None:
+    if not options:
+        return None
+    for i, name in enumerate(options, 1):
+        print(f"  {i}. {name}")
+    while True:
+        try:
+            choice = input(f"{prompt} [1-{len(options)}]: ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return None
+        if choice.isdigit() and 1 <= int(choice) <= len(options):
+            return options[int(choice) - 1]
+        print("  pick a number from the list")
+
+
+def cmd_setup(_args):
+    sources = list_sources()
+    if sources is None:
+        print("pactl not found or failed — install PipeWire first (pipewire-pulse)")
+        return 1
+    mics = [s for s in sources if not s.endswith(".monitor")]
+    monitors = [s for s in sources if s.endswith(".monitor")]
+    if not mics:
+        print("no microphone source found — plug in a mic and try again")
+        return 1
+    if not monitors:
+        print("no monitor source found — start your meeting app first, then try again")
+        return 1
+    print("Your microphone (this is 'You'):")
+    mic = pick("Mic", mics)
+    if mic is None:
+        return 1
+    print("\nMeeting audio — the monitor of the output your call plays on (this is 'Boss'):")
+    monitor = pick("Monitor", monitors)
+    if monitor is None:
+        return 1
+    port = 8899
+    if CONFIG_FILE.exists():
+        m = re.search(r"(?m)^port\s*=\s*(\d+)", CONFIG_FILE.read_text())
+        if m:
+            port = int(m.group(1))
+    CONFIG_FILE.write_text(
+        "# scribe configuration — written by `scribe setup`.\n"
+        "# Run `scribe setup` again any time your audio devices change.\n"
+        f"port = {port}\n"
+        f'mic_device = "{mic}"\n'
+        f'sys_device = "{monitor}"\n'
+    )
+    print(f"\nSaved to {CONFIG_FILE}")
+    print(f"  mic: {mic}")
+    print(f"  meeting audio: {monitor}")
+    if not (MODEL_DIR / "tokens.txt").exists():
+        print("\nNote: the speech model is not downloaded yet — run ./install.sh")
+    else:
+        print("\nDone — try it with: scribe live")
+    return 0
+
+
+# --- saved transcripts -------------------------------------------------------
+
+def all_files():
+    """[(date, path)] for every saved transcript, flat or in date folders."""
+    out = []
+    if not TRANSCRIPTS.exists():
+        return out
+    for p in sorted(TRANSCRIPTS.rglob("*.txt")):
+        m = FILE_RE.match(p.name)
+        if m:
+            out.append((m.group(1), p))
+    return out
+
+
+def resolve_target(arg):
+    """date (YYYY-MM-DD) or filename -> Path, or None. No arg -> latest file."""
+    files = all_files()
+    if not files:
+        return None
+    if arg is None:
+        return files[-1][1]
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", arg):
+        day = [p for d, p in files if d == arg]
+        return day[-1] if day else None
+    for _d, p in files:
+        if p.name == arg or p.name.startswith(arg):
+            return p
+    return None
+
+
+def count_lines(p: Path) -> int:
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            return sum(1 for _ in f)
+    except OSError:
+        return 0
+
+
+def cmd_status(_args):
+    s = http("/state")
+    if s is None:
+        print("server is down")
+        return 1
+    if s.get("running"):
+        started = datetime.fromtimestamp(s["started_at"]).strftime("%H:%M")
+        print(f"recording since {started} — {s.get('lines', 0)} lines")
+    else:
+        print(f"stopped — {s.get('lines', 0)} lines in memory")
+    return 0
+
+
+def cmd_start(_args):
+    if not ensure_server():
+        print("could not start the server")
+        return 1
+    r = http("/start", method="POST", timeout=10) or {}
+    if r.get("error"):
+        print(f"failed to start: {r['error']}")
+        return 1
+    print("recording" if r.get("running") else "failed to start")
+    return 0 if r.get("running") else 1
+
+
+def cmd_stop(_args):
+    r = http("/stop", method="POST", timeout=10) or {}
+    print("stopped" if not r.get("running") else "still running?")
+    return 0
+
+
+def cmd_list(_args):
+    files = all_files()
+    if not files:
+        print("no transcripts saved yet")
+        return 0
+    days = {}
+    for d, p in files:
+        days.setdefault(d, []).append(p)
+    for d in sorted(days):
+        ps = days[d]
+        lines = sum(count_lines(p) for p in ps)
+        total_kb = sum(p.stat().st_size for p in ps) / 1024
+        print(f"{d}  {len(ps)} file(s)  {lines} lines  {total_kb:.0f} KB")
+        for p in ps:
+            rel = p.relative_to(TRANSCRIPTS)
+            print(f"    {rel}  ({count_lines(p)} lines)")
+    return 0
+
+
+def cmd_today(_args):
+    today = datetime.now().strftime("%Y-%m-%d")
+    files = [p for d, p in all_files() if d == today]
+    if not files:
+        print("no transcripts today yet")
+        return 0
+    for p in files:
+        print(f"--- {p.name} ---")
+        print(p.read_text(encoding="utf-8", errors="replace"), end="")
+        if not p.read_text(encoding="utf-8", errors="replace").endswith("\n"):
+            print()
+    return 0
+
+
+def cmd_show(args):
+    p = resolve_target(args.target)
+    if p is None:
+        print("no matching transcript")
+        return 1
+    print(p.read_text(encoding="utf-8", errors="replace"), end="")
+    return 0
+
+
+def fetch_live_text():
+    """The current session's transcript, straight from the server (freshest)."""
+    try:
+        with urllib.request.urlopen(URL + "/transcript", timeout=5) as r:
+            text = r.read().decode("utf-8", errors="replace")
+            return text if text.strip() else None
+    except Exception:
+        return None
+
+
+def copy_text(text: str, label: str):
+    n_lines = len(text.strip().splitlines()) if text.strip() else 0
+    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"]):
+        try:
+            subprocess.run(cmd, input=text.encode(), check=True, timeout=10)
+            print(f"copied {label} ({n_lines} lines) to clipboard")
+            return 0
+        except FileNotFoundError:
+            continue
+        except Exception as e:  # noqa: BLE001
+            print(f"copy failed: {e}")
+            return 1
+    print("copy failed: no clipboard tool found (install wl-clipboard or xclip)")
+    return 1
+
+
+def cmd_copy(args):
+    # No target: copy the live transcript of now, in full, from the server.
+    if args.target is None:
+        text = fetch_live_text()
+        if text is not None:
+            return copy_text(text, "the live transcript")
+        # Server down or empty — fall back to the latest saved file.
+        p = resolve_target(None)
+        if p is None:
+            print("nothing to copy — no live session and no saved transcripts")
+            return 1
+        return copy_text(p.read_text(encoding="utf-8", errors="replace"), p.name)
+    p = resolve_target(args.target)
+    if p is None:
+        print("no matching transcript")
+        return 1
+    return copy_text(p.read_text(encoding="utf-8", errors="replace"), p.name)
+
+
+# --- live view ---------------------------------------------------------------
+
+async def stream_live(start_if_needed: bool):
+    import websockets
+
+    if start_if_needed:
+        if not ensure_server():
+            print("could not start the server")
+            return 1
+        s = http("/state") or {}
+        if not s.get("running"):
+            r = http("/start", method="POST", timeout=10) or {}
+            if r.get("error"):
+                print(f"failed to start: {r['error']}")
+                return 1
+            if not r.get("running"):
+                print("failed to start recording")
+                return 1
+
+    print("scribe — Ctrl+C to stop watching (recording keeps going)")
+    print("─" * 60)
+
+    partials = {}
+
+    def draw_partial():
+        if not COLOR or not partials:
+            return
+        speaker, text = next(reversed(partials.items()))
+        sys.stdout.write(f"\r\x1b[K{FAINT}[live] {who(speaker)}: {text}…{RESET}")
+        sys.stdout.flush()
+
+    def clear_partial():
+        if COLOR:
+            sys.stdout.write("\r\x1b[K")
+            sys.stdout.flush()
+
+    for attempt in range(10):
+        try:
+            async with websockets.connect(WS_URL, max_size=4 * 1024 * 1024) as ws:
+                async for raw in ws:
+                    msg = json.loads(raw)
+                    kind = msg.get("type")
+                    if kind == "final":
+                        partials.pop(msg["speaker"], None)
+                        clear_partial()
+                        print(color_line(msg["t"], msg["speaker"], msg["text"]))
+                    elif kind == "partial":
+                        if msg.get("text"):
+                            partials[msg["speaker"]] = msg["text"]
+                        else:
+                            partials.pop(msg["speaker"], None)
+                        clear_partial()
+                        draw_partial()
+                    elif kind == "history":
+                        for line in msg.get("lines", []):
+                            print(color_line(line["t"], line["speaker"], line["text"]))
+                    elif kind == "state":
+                        if msg.get("running"):
+                            print(f"{DIM}● recording{RESET}")
+                        else:
+                            print(f"{DIM}○ stopped — start with: scribe live{RESET}")
+                return 0
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            if attempt < 9:
+                await asyncio.sleep(1)
+    print("lost connection to the server")
+    return 1
+
+
+def cmd_live(args):
+    try:
+        return asyncio.run(stream_live(start_if_needed=(args.command == "live")))
+    except KeyboardInterrupt:
+        print("\nStopped watching — recording keeps going on the server.")
+        return 0
+
+
+def main():
+    # Line-buffered output so live lines appear immediately even when piped.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except Exception:
+        pass
+    p = argparse.ArgumentParser(prog="scribe", description="Live meeting transcription, in the terminal")
+    sub = p.add_subparsers(dest="command", required=True)
+    sub.add_parser("setup", help="pick your mic + meeting-audio sources")
+    sub.add_parser("live", help="start recording if needed, then stream live")
+    sub.add_parser("attach", help="stream live without starting anything")
+    sub.add_parser("today", help="print today's transcript(s)")
+    sub.add_parser("list", help="list saved transcripts by date")
+    show = sub.add_parser("show", help="print a saved transcript")
+    show.add_argument("target", nargs="?", help="date YYYY-MM-DD or filename (default: latest)")
+    copy = sub.add_parser("copy", help="copy a transcript to the clipboard")
+    copy.add_argument("target", nargs="?", help="date YYYY-MM-DD or filename (default: the live transcript)")
+    sub.add_parser("status", help="show whether the server is recording")
+    sub.add_parser("start", help="start recording")
+    sub.add_parser("stop", help="stop recording")
+    args = p.parse_args()
+
+    handlers = {
+        "setup": cmd_setup, "live": cmd_live, "attach": cmd_live,
+        "today": cmd_today, "list": cmd_list, "show": cmd_show,
+        "copy": cmd_copy, "status": cmd_status, "start": cmd_start,
+        "stop": cmd_stop,
+    }
+    try:
+        return handlers[args.command](args)
+    except BrokenPipeError:
+        return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

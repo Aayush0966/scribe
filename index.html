@@ -1,0 +1,275 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scribe</title>
+<style>
+  :root {
+    --bg: #0b0f0d;
+    --panel: #121816;
+    --ink: #f4efe6;
+    --muted: #8c939e;
+    --you: #3dd68c;
+    --boss: #e8b64c;
+    --line: #243029;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    height: 100vh; display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px;
+    padding: 14px 20px; border-bottom: 1px solid var(--line);
+    flex-wrap: wrap;
+  }
+  header h1 { font-size: 18px; margin: 0; font-weight: 650; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; background: #555; flex: none; }
+  .dot.live { background: #e5484d; animation: blink 1.2s infinite; }
+  @keyframes blink { 50% { opacity: 0.35; } }
+  #status { color: var(--muted); font-size: 13px; }
+  .spacer { flex: 1; }
+  button {
+    font: inherit; font-size: 14px; cursor: pointer;
+    background: #1e4d3b; color: var(--ink); border: 1px solid #2c6b52;
+    border-radius: 8px; padding: 8px 16px;
+  }
+  button:hover { background: #26593f; }
+  button.ghost { background: transparent; border-color: var(--line); color: var(--ink); }
+  button.ghost:hover { background: #1a221d; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  main {
+    flex: 1; overflow-y: auto; padding: 20px;
+    display: flex; flex-direction: column; gap: 10px;
+    max-width: 900px; width: 100%; margin: 0 auto;
+    position: relative;
+  }
+  .line { font-size: 17px; line-height: 1.55; user-select: text; margin: 0; padding: 2px 6px; border-radius: 6px; }
+  .line:hover { background: #161d19; }
+  .line .ts { font-family: ui-monospace, monospace; font-size: 12px; color: var(--muted); margin-right: 8px; }
+  .line .who { font-weight: 700; margin-right: 6px; }
+  .line.you .who { color: var(--you); }
+  .line.boss .who { color: var(--boss); }
+  .line.partial { opacity: 0.65; font-style: italic; }
+  .line.partial .who::after { content: " …"; }
+  .line.copied { background: #1e4d3b; }
+  .line.copied::after { content: "  ✓ copied"; font-size: 13px; color: var(--you); font-style: normal; }
+  .empty { color: var(--muted); font-size: 15px; margin-top: 20px; }
+  #jump {
+    position: sticky; bottom: 8px; align-self: center;
+    display: none; z-index: 2;
+  }
+  footer {
+    padding: 10px 20px; border-top: 1px solid var(--line);
+    color: var(--muted); font-size: 12px; text-align: center;
+  }
+</style>
+</head>
+<body>
+<header>
+  <span class="dot" id="dot"></span>
+  <h1>scribe</h1>
+  <span id="status">Stopped</span>
+  <span class="spacer"></span>
+  <button id="toggle">Start</button>
+  <button id="copy" class="ghost">Copy transcript</button>
+  <button id="download" class="ghost">Download .txt</button>
+</header>
+<main id="log">
+  <p class="empty" id="empty">Hit Start, then talk. Words appear here as they're said — your mic is “You”, the meeting audio is “Boss”.</p>
+  <button id="jump" class="ghost">↓ New lines</button>
+</main>
+<footer>Local only — audio never leaves this machine. Streaming ASR: NVIDIA Nemotron 0.6B via sherpa-onnx, 560&nbsp;ms chunks. Tip: click any line to copy it, or drag across lines and Ctrl+C.</footer>
+<script>
+const log = document.getElementById('log');
+const dot = document.getElementById('dot');
+const statusEl = document.getElementById('status');
+const toggleBtn = document.getElementById('toggle');
+const copyBtn = document.getElementById('copy');
+const downloadBtn = document.getElementById('download');
+const emptyEl = document.getElementById('empty');
+const jumpBtn = document.getElementById('jump');
+
+const lines = [];            // committed: {t, speaker, text}
+const partials = {};         // speaker -> current partial text
+const partialEls = {};       // speaker -> <p> element (created once, text updated in place)
+let renderedCount = 0;       // lines[] entries already in the DOM
+let stickToBottom = true;    // follow new lines only while the user is already at the bottom
+let running = false;
+let startEpoch = null;
+
+function fmt(t) {
+  const m = Math.floor(t / 60), s = Math.floor(t % 60);
+  return m + ':' + String(s).padStart(2, '0');
+}
+function label(speaker) { return speaker === 'you' ? 'You' : 'Boss'; }
+function lineText(l) { return '[' + fmt(l.t) + '] ' + label(l.speaker) + ': ' + l.text; }
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text; document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (e2) { /* ignore */ }
+    ta.remove();
+    return ok;
+  }
+}
+
+// --- incremental rendering -------------------------------------------------
+// Committed lines are appended once and never touched again, so a text
+// selection across them survives new words arriving. Partials get one element
+// per speaker, updated in place. Only a history reload rebuilds the list.
+
+function makeLineEl(l) {
+  const p = document.createElement('p');
+  p.className = 'line ' + l.speaker;
+  p.title = 'Click to copy this line';
+  p.innerHTML = '<span class="ts">[' + fmt(l.t) + ']</span><span class="who">' + label(l.speaker) + ':</span><span></span>';
+  p.lastChild.textContent = l.text;
+  p.addEventListener('click', () => {
+    // A drag-select ends with a click too — leave real selections alone.
+    const sel = window.getSelection();
+    if (sel && !sel.isCollapsed) return;
+    copyText(lineText(l)).then(() => {
+      p.classList.add('copied');
+      setTimeout(() => p.classList.remove('copied'), 1200);
+    });
+  });
+  return p;
+}
+
+function firstPartialEl() { return log.querySelector('.line.partial'); }
+
+function appendNewLines() {
+  // Insert before any partial lines, so committed lines stay above live ones.
+  const before = firstPartialEl();
+  while (renderedCount < lines.length) {
+    log.insertBefore(makeLineEl(lines[renderedCount]), before);
+    renderedCount++;
+  }
+}
+
+function updatePartial(speaker, text) {
+  let p = partialEls[speaker];
+  if (!text) {
+    if (p) { p.remove(); delete partialEls[speaker]; }
+    return;
+  }
+  if (!p) {
+    p = document.createElement('p');
+    p.className = 'line partial ' + speaker;
+    p.innerHTML = '<span class="who">' + label(speaker) + ':</span><span></span>';
+    partialEls[speaker] = p;
+    log.appendChild(p);
+  }
+  p.lastChild.textContent = text;
+}
+
+function rebuildAll() {
+  // Only used when a full history arrives (page load / reconnect).
+  log.querySelectorAll('.line').forEach(el => el.remove());
+  for (const k of Object.keys(partialEls)) delete partialEls[k];
+  renderedCount = 0;
+  appendNewLines();
+  for (const [speaker, text] of Object.entries(partials)) updatePartial(speaker, text);
+  updateEmpty();
+  log.scrollTop = log.scrollHeight;
+}
+
+function updateEmpty() {
+  if (emptyEl) emptyEl.style.display = lines.length === 0 && Object.keys(partials).length === 0 ? '' : 'none';
+}
+
+function nearBottom() {
+  return log.scrollHeight - log.scrollTop - log.clientHeight < 120;
+}
+
+function afterNewContent() {
+  updateEmpty();
+  if (stickToBottom) {
+    log.scrollTop = log.scrollHeight;
+    jumpBtn.style.display = 'none';
+  } else {
+    jumpBtn.style.display = '';
+  }
+}
+
+log.addEventListener('scroll', () => {
+  stickToBottom = nearBottom();
+  if (stickToBottom) jumpBtn.style.display = 'none';
+});
+jumpBtn.onclick = () => {
+  log.scrollTop = log.scrollHeight;
+  stickToBottom = true;
+  jumpBtn.style.display = 'none';
+};
+
+function transcriptText() {
+  const out = lines.map(lineText);
+  for (const [speaker, text] of Object.entries(partials)) {
+    if (text) out.push('[' + fmt((Date.now() / 1000) - (startEpoch || Date.now() / 1000)) + '] ' + label(speaker) + ': ' + text);
+  }
+  return out.join('\n');
+}
+
+let ws;
+function connect() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
+  ws.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'partial') {
+      if (msg.text) partials[msg.speaker] = msg.text; else delete partials[msg.speaker];
+      updatePartial(msg.speaker, msg.text);
+      afterNewContent();
+    } else if (msg.type === 'final') {
+      delete partials[msg.speaker];
+      updatePartial(msg.speaker, '');
+      lines.push({ t: msg.t, speaker: msg.speaker, text: msg.text });
+      appendNewLines();
+      afterNewContent();
+    } else if (msg.type === 'state') {
+      running = msg.running;
+      startEpoch = msg.started_at || null;
+      dot.classList.toggle('live', running);
+      statusEl.textContent = running ? 'Listening…' : 'Stopped';
+      toggleBtn.textContent = running ? 'Stop' : 'Start';
+    } else if (msg.type === 'history') {
+      lines.length = 0;
+      for (const l of msg.lines) lines.push(l);
+      rebuildAll();
+    }
+  };
+  ws.onclose = () => setTimeout(connect, 1000);
+}
+
+toggleBtn.onclick = async () => {
+  await fetch(running ? '/stop' : '/start', { method: 'POST' });
+};
+
+copyBtn.onclick = async () => {
+  await copyText(transcriptText());
+  copyBtn.textContent = 'Copied ✓';
+  setTimeout(() => copyBtn.textContent = 'Copy transcript', 2000);
+};
+
+downloadBtn.onclick = () => {
+  const blob = new Blob([transcriptText()], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  const d = new Date();
+  a.download = 'transcript-' + d.toISOString().slice(0, 19).replace(/[:T]/g, '-') + '.txt';
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+
+connect();
+</script>
+</body>
+</html>

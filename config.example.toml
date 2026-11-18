@@ -1,0 +1,12 @@
+# scribe configuration — copy this file to config.toml, or run `scribe setup`
+# and pick your devices from a list. config.toml is yours and stays local
+# (it is gitignored); this example is what ships in the repo.
+port = 8899
+
+# Your microphone — the "You" side. Find yours with:
+#   pactl list sources short
+mic_device = "alsa_input.pci-0000_00_1f.3.analog-stereo"
+
+# The monitor of the output your calls play on — the "Boss" side.
+# It is the .monitor source of your speakers/headphones, e.g.:
+sys_device = "alsa_output.pci-0000_00_1f.3.analog-stereo.monitor"

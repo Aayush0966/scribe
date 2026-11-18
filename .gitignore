@@ -1,0 +1,13 @@
+# Your transcripts (private!) — never committed.
+transcripts/
+# The speech model (~650 MB, downloaded by install.sh) — never committed.
+models/
+# Your audio-device picks — local to your machine.
+config.toml
+# Python stuff.
+.venv/
+__pycache__/
+*.pyc
+# Backups and logs.
+*.bak*
+server.log
