@@ -3,7 +3,7 @@
 Live meeting transcription, in your terminal. Words appear as they're said —
 no chunks, no waiting, no upload, no account, no subscription.
 
-Your mic is **You**, the meeting audio is **Boss**. When the call ends you
+Your mic is **You**, the meeting audio is **Other person**. When the call ends you
 have the whole transcript as a plain-text file, organized by date.
 
 A free, offline alternative to Otter, Tactiq, and Fathom — for the meetings
@@ -71,6 +71,8 @@ the `SCRIBE_PORT` environment variable.
 ## Transcripts
 
 Every session auto-saves to `transcripts/YYYY-MM-DD/YYYY-MM-DD_HH-MM.txt`.
+Additional sessions started in the same minute get a numeric suffix
+(`-02`, `-03`, and so on) so earlier recordings are preserved.
 They are yours, on your disk, and are never uploaded anywhere.
 
 ## Project layout

@@ -23,6 +23,7 @@ import time
 import tomllib
 from contextlib import asynccontextmanager
 from datetime import datetime
+from itertools import count
 from pathlib import Path
 
 import numpy as np
@@ -136,7 +137,7 @@ def commit_line(speaker: str, text: str) -> None:
         lines.append(line)
         if transcript_file is not None:
             with open(transcript_file, "a", encoding="utf-8") as f:
-                who = "You" if speaker == "you" else "Boss"
+                who = "You" if speaker == "you" else "Other person"
                 f.write(f"[{fmt_ts(t)}] {who}: {text}\n")
     broadcast({"type": "final", **line})
 
@@ -211,6 +212,22 @@ def broadcast_state() -> None:
     })
 
 
+def create_transcript(stamp: str) -> Path:
+    day_dir = TRANSCRIPTS_DIR / stamp[:10]
+    day_dir.mkdir(parents=True, exist_ok=True)
+    for number in count(1):
+        suffix = "" if number == 1 else f"-{number:02d}"
+        path = day_dir / f"{stamp}{suffix}.txt"
+        try:
+            file = path.open("x", encoding="utf-8")
+        except FileExistsError:
+            continue
+        with file:
+            file.write(f"Live transcript — {stamp}\n")
+            file.write("Engine: NVIDIA Nemotron Speech Streaming 0.6B (sherpa-onnx, local)\n\n")
+        return path
+
+
 def do_start() -> dict:
     global running, start_time, transcript_file
     with state_lock:
@@ -221,17 +238,17 @@ def do_start() -> dict:
                 "running": False,
                 "error": "no audio devices configured — run `scribe setup` first",
             }
-        running = True
-        start_time = time.time()
+        started = time.time()
+        stamp = datetime.fromtimestamp(started).strftime("%Y-%m-%d_%H-%M")
+        try:
+            path = create_transcript(stamp)
+        except OSError as exc:
+            return {"running": False, "error": f"could not create transcript: {exc}"}
+        transcript_file = path
+        start_time = started
         lines.clear()
         partials.clear()
-        stamp = datetime.fromtimestamp(start_time).strftime("%Y-%m-%d_%H-%M")
-        day_dir = TRANSCRIPTS_DIR / stamp[:10]  # transcripts/2026-11-18/...
-        day_dir.mkdir(parents=True, exist_ok=True)
-        transcript_file = day_dir / f"{stamp}.txt"
-        with open(transcript_file, "w", encoding="utf-8") as f:
-            f.write(f"Live transcript — {stamp}\n")
-            f.write("Engine: NVIDIA Nemotron Speech Streaming 0.6B (sherpa-onnx, local)\n\n")
+        running = True
     broadcast_state()
     workers.clear()
     procs.clear()
@@ -306,7 +323,7 @@ async def stop():
 async def transcript():
     with state_lock:
         text = "\n".join(
-            f"[{fmt_ts(l['t'])}] {'You' if l['speaker'] == 'you' else 'Boss'}: {l['text']}"
+            f"[{fmt_ts(l['t'])}] {'You' if l['speaker'] == 'you' else 'Other person'}: {l['text']}"
             for l in lines
         )
     return PlainTextResponse(text)

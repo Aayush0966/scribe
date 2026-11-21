@@ -78,7 +78,7 @@
   <button id="download" class="ghost">Download .txt</button>
 </header>
 <main id="log">
-  <p class="empty" id="empty">Hit Start, then talk. Words appear here as they're said — your mic is “You”, the meeting audio is “Boss”.</p>
+  <p class="empty" id="empty">Hit Start, then talk. Words appear here as they're said — your mic is “You”, the meeting audio is “Other person”.</p>
   <button id="jump" class="ghost">↓ New lines</button>
 </main>
 <footer>Local only — audio never leaves this machine. Streaming ASR: NVIDIA Nemotron 0.6B via sherpa-onnx, 560&nbsp;ms chunks. Tip: click any line to copy it, or drag across lines and Ctrl+C.</footer>
@@ -104,7 +104,7 @@ function fmt(t) {
   const m = Math.floor(t / 60), s = Math.floor(t % 60);
   return m + ':' + String(s).padStart(2, '0');
 }
-function label(speaker) { return speaker === 'you' ? 'You' : 'Boss'; }
+function label(speaker) { return speaker === 'you' ? 'You' : 'Other person'; }
 function lineText(l) { return '[' + fmt(l.t) + '] ' + label(l.speaker) + ': ' + l.text; }
 
 async function copyText(text) {

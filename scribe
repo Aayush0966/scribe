@@ -48,7 +48,7 @@ DIM = "\x1b[90m"
 FAINT = "\x1b[2m"
 RESET = "\x1b[0m"
 
-FILE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})_\d{2}-\d{2}\.txt$")
+FILE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})_(\d{2}-\d{2})(?:-(\d{2,}))?\.txt$")
 
 
 def use_color() -> bool:
@@ -63,7 +63,7 @@ def fmt_ts(seconds: float) -> str:
 
 
 def who(speaker: str) -> str:
-    return "You" if speaker == "you" else "Boss"
+    return "You" if speaker == "you" else "Other person"
 
 
 def color_line(t, speaker, text) -> str:
@@ -147,7 +147,7 @@ def cmd_setup(_args):
     mic = pick("Mic", mics)
     if mic is None:
         return 1
-    print("\nMeeting audio — the monitor of the output your call plays on (this is 'Boss'):")
+    print("\nMeeting audio — the monitor of the output your call plays on (this is 'Other person'):")
     monitor = pick("Monitor", monitors)
     if monitor is None:
         return 1
@@ -180,11 +180,12 @@ def all_files():
     out = []
     if not TRANSCRIPTS.exists():
         return out
-    for p in sorted(TRANSCRIPTS.rglob("*.txt")):
-        m = FILE_RE.match(p.name)
+    for p in TRANSCRIPTS.rglob("*.txt"):
+        m = FILE_RE.fullmatch(p.name)
         if m:
-            out.append((m.group(1), p))
-    return out
+            day, minute, sequence = m.groups()
+            out.append((day, minute, int(sequence or 1), p))
+    return [(day, p) for day, _, _, p in sorted(out)]
 
 
 def resolve_target(arg):
@@ -198,9 +199,9 @@ def resolve_target(arg):
         day = [p for d, p in files if d == arg]
         return day[-1] if day else None
     for _d, p in files:
-        if p.name == arg or p.name.startswith(arg):
+        if p.name == arg:
             return p
-    return None
+    return next((p for _, p in files if p.name.startswith(arg)), None)
 
 
 def count_lines(p: Path) -> int:
