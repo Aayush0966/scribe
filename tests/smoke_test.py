@@ -2,7 +2,7 @@
 online recognizer in small chunks, exactly like the live server does.
 Prints partials + final, then compares with the reference transcript.
 
-Run: .venv/bin/python smoke_test.py   (after ./install.sh)
+Run: .venv/bin/python tests/smoke_test.py   (after ./install.sh)
 """
 import wave
 from pathlib import Path
@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 import sherpa_onnx
 
-MODEL = Path(__file__).parent / "models" / "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
+MODEL = Path(__file__).resolve().parent.parent / "models" / "sherpa-onnx-nemotron-speech-streaming-en-0.6b-560ms-int8-2026-04-25"
 WAV = MODEL / "test_wavs" / "0.wav"
 
 recognizer = sherpa_onnx.OnlineRecognizer.from_transducer(

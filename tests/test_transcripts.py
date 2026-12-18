@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import server
 
-loader = SourceFileLoader("scribe_cli", str(Path(__file__).with_name("scribe")))
+loader = SourceFileLoader("scribe_cli", str(Path(__file__).resolve().parent.parent / "scribe"))
 cli = module_from_spec(spec_from_loader(loader.name, loader))
 loader.exec_module(cli)
 

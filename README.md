@@ -81,7 +81,8 @@ They are yours, on your disk, and are never uploaded anywhere.
 - `scribe` — the terminal CLI
 - `index.html` — the web view
 - `install.sh` — venv, dependencies, model download, `~/.local/bin` symlink
-- `smoke_test.py` — streams the model's bundled test wav through the recognizer
+- `tests/` — `test_transcripts.py` (unit tests, no audio needed) and `smoke_test.py`
+  (streams the model's bundled test wav through the recognizer)
 - `config.example.toml` — audio devices + port (copy to `config.toml` or run `scribe setup`)
 
 ## Uninstall
