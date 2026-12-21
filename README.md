@@ -1,5 +1,7 @@
 # scribe
 
+**Live:** https://scribe.lowkeybuilds.dev
+
 Live meeting transcription, in your terminal. Words appear as they're said —
 no chunks, no waiting, no upload, no account, no subscription.
 
